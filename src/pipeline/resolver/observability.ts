@@ -1,6 +1,7 @@
 import { Context, DNSQuery, ProfileSettings, ResolutionResult } from "../../types";
 import { fetchGeoIP, resolveClientGeoCountry } from "../../utils/geoip";
 import {
+  buildDnsQueryVariantKey,
   computeDnsCacheKey,
   MAX_DNS_CACHE_TTL_SEC,
   setCachedDnsEntry
@@ -111,7 +112,7 @@ export function recordSuccessAndCache(
             Math.min(minTTL, MAX_DNS_CACHE_TTL_SEC)
           );
           const pauseExpiresMs =
-            effectiveReason === "Filtering Paused" &&
+            settings.pause_filtering?.enabled &&
             settings.pause_filtering?.expires_at &&
             settings.pause_filtering.expires_at > 0
               ? settings.pause_filtering.expires_at * 1000
@@ -119,7 +120,8 @@ export function recordSuccessAndCache(
           const cacheExpiresAt = Math.min(Date.now() + maxCacheTtlSec * 1000, pauseExpiresMs);
 
           if (answer.length >= 12 && cacheExpiresAt > Date.now() && (rcode === 0 || rcode === 3)) {
-            const cacheKey = await computeDnsCacheKey(context.profileId, query.name, query.type);
+            const cacheVariant = buildDnsQueryVariantKey(request, query.raw);
+            const cacheKey = await computeDnsCacheKey(context.profileId, query.name, query.type, cacheVariant);
             setCachedDnsEntry(cacheKey, {
               profileId: context.profileId,
               answer,

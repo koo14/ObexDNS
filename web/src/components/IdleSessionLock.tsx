@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { lockSession, e2ee } from "../services";
+import { lockSession, e2ee, localDb } from "../services";
 import type { UserInfo } from "../services";
 import { AuthView } from "./AuthView";
 import type { ThemeMode } from "../hooks/useTheme";
@@ -68,8 +68,10 @@ export const IdleSessionLock: React.FC<IdleSessionLockProps> = ({
       const timeoutMs = timeoutMinutes * 60 * 1000;
       if (inactiveMs >= timeoutMs) {
         e2ee.clearStorage();
+        void localDb.clearAll();
         setIsLocked(true);
         sessionStorage.setItem("dns_worker_session_locked", "true");
+        window.dispatchEvent(new CustomEvent("dns_worker_lock_changed", { detail: { locked: true } }));
         try {
           await lockSession();
         } catch (e) {
@@ -90,8 +92,10 @@ export const IdleSessionLock: React.FC<IdleSessionLockProps> = ({
   useEffect(() => {
     const handlePaused = (): void => {
       e2ee.clearStorage();
+      void localDb.clearAll();
       setIsLocked(true);
       sessionStorage.setItem("dns_worker_session_locked", "true");
+      window.dispatchEvent(new CustomEvent("dns_worker_lock_changed", { detail: { locked: true } }));
     };
 
     window.addEventListener("session_paused", handlePaused);
@@ -103,6 +107,7 @@ export const IdleSessionLock: React.FC<IdleSessionLockProps> = ({
   const handleUnlockSuccess = (): void => {
     setIsLocked(false);
     sessionStorage.removeItem("dns_worker_session_locked");
+    window.dispatchEvent(new CustomEvent("dns_worker_lock_changed", { detail: { locked: false } }));
     lastActivityRef.current = Date.now();
     if (onUnlock) {
       onUnlock();

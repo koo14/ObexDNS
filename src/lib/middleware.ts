@@ -4,6 +4,7 @@ import { importJwtSecret, verifyJWT } from './jwt';
 import { SessionModel } from '../models/session';
 import { getAbsoluteSessionExpiry } from './session';
 import { cacheUtils } from '../utils/cache';
+import { buildAltSvcHeader } from './httpVersion';
 
 /**
  * Applies standard security headers and Content-Security-Policy (CSP) with a nonce.
@@ -25,7 +26,7 @@ export function applySecurityHeaders(response: Response, nonce: string): Respons
   }
 
   if (!newHeaders.has('Alt-Svc')) {
-    newHeaders.set('Alt-Svc', 'h3=":443"; ma=86400, h3-29=":443"; ma=86400');
+    newHeaders.set('Alt-Svc', buildAltSvcHeader(443));
   }
 
   return new Response(response.body, {
@@ -54,9 +55,22 @@ interface SessionActivityRecord {
 }
 const sessionActivityMemory = new Map<string, SessionActivityRecord>();
 
-export function invalidateAuthUserCache(sessionId: string): void {
+type AuthCacheInvalidatePublisher = (payload: { sessionId?: string; userId?: string }) => void;
+let authCacheInvalidatePublisher: AuthCacheInvalidatePublisher | null = null;
+
+/**
+ * Registers a cluster IPC publisher to propagate auth cache invalidations across workers.
+ */
+export function registerAuthCacheInvalidatePublisher(publisher: AuthCacheInvalidatePublisher): void {
+  authCacheInvalidatePublisher = publisher;
+}
+
+export function invalidateAuthUserCache(sessionId: string, broadcast: boolean = true): void {
   authUserMemoryCache.delete(sessionId);
   sessionActivityMemory.delete(sessionId);
+  if (broadcast && authCacheInvalidatePublisher) {
+    authCacheInvalidatePublisher({ sessionId });
+  }
 }
 
 /**
@@ -64,13 +78,17 @@ export function invalidateAuthUserCache(sessionId: string): void {
  * Used on password change/reset, account deletion, and admin user deletion.
  *
  * @param userId - Target user ID whose cached sessions should be evicted.
+ * @param broadcast - Whether to propagate invalidation to cluster peer workers.
  */
-export function invalidateAuthUserCacheByUserId(userId: string): void {
+export function invalidateAuthUserCacheByUserId(userId: string, broadcast: boolean = true): void {
   for (const [sessionId, entry] of authUserMemoryCache.entries()) {
     if (entry.user.id === userId) {
       authUserMemoryCache.delete(sessionId);
       sessionActivityMemory.delete(sessionId);
     }
+  }
+  if (broadcast && authCacheInvalidatePublisher) {
+    authCacheInvalidatePublisher({ userId });
   }
 }
 
@@ -142,6 +160,21 @@ export async function getCurrentUser(request: Request, env: Env, ctx?: Execution
         return null;
       }
 
+      const lastActive = session.last_active_at || session.created_at;
+      const activityRecord = sessionActivityMemory.get(sessionId);
+      const effectiveLastActive = Math.max(lastActive, activityRecord?.lastObserved ?? 0);
+      if (session.pin_hash) {
+        const timeoutSeconds = (session.session_lock_timeout || 15) * 60;
+        if (now - effectiveLastActive > timeoutSeconds) {
+          try {
+            await sessionModel.pauseSession(sessionId);
+          } catch (e) {
+            console.error("[Auth] Failed to update pauseSession in D1:", e);
+          }
+          return null;
+        }
+      }
+
       return {
         id: session.user_id,
         username: session.username,
@@ -191,11 +224,11 @@ export async function getCurrentUser(request: Request, env: Env, ctx?: Execution
   try {
     const secret = await getOrCreateJwtSecret(env);
     const jwtKey = await importJwtSecret(secret);
-    const payload = await verifyJWT<{ userId: string; role: string; sessionId: string; exp: number }>(
+    const payload = await verifyJWT<{ userId: string; role: string; sessionId: string; exp: number; purpose?: string }>(
       accessToken,
       jwtKey
     );
-    if (payload) {
+    if (payload && !payload.purpose) {
       // Check 10-second micro-cache to collapse parallel dashboard requests into 1 D1 read
       const cached = authUserMemoryCache.get(payload.sessionId);
       if (cached && cached.expiresAt > Date.now()) {
