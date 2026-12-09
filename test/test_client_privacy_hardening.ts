@@ -172,13 +172,34 @@ function testCspHardeningHeaders(): void {
   assert.ok(!csp.includes("script-src-attr 'unsafe-inline'"), `Must not allow script-src-attr 'unsafe-inline': ${csp}`);
   assert.ok(csp.includes("object-src 'none'"), `Expected object-src 'none' in CSP: ${csp}`);
   assert.ok(csp.includes("base-uri 'self'"), `Expected base-uri 'self' in CSP: ${csp}`);
+  const directives = csp
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  const connectSrcDirective = directives.find((part) => part.startsWith("connect-src "));
+  assert.ok(connectSrcDirective, `Expected connect-src directive in CSP: ${csp}`);
+
+  const connectSrcSources = (connectSrcDirective ?? "").split(/\s+/).slice(1);
   assert.ok(
-    csp.includes("https://icons.duckduckgo.com"),
-    `Expected https://icons.duckduckgo.com in connect-src: ${csp}`
+    connectSrcSources.some((src) => src === "'self'"),
+    `Expected connect-src to include 'self': ${csp}`
   );
+  const allowsDuckDuckGoOrigin = connectSrcSources.some((src) => {
+    try {
+      const parsed = new URL(src);
+      return (
+        parsed.protocol === "https:" &&
+        parsed.hostname === "icons.duckduckgo.com" &&
+        parsed.port === "" &&
+        parsed.pathname === "/"
+      );
+    } catch {
+      return false;
+    }
+  });
   assert.ok(
-    csp.includes("connect-src 'self' https://icons.duckduckgo.com"),
-    `Expected connect-src to include https://icons.duckduckgo.com: ${csp}`
+    allowsDuckDuckGoOrigin,
+    `Expected connect-src to include DuckDuckGo icon origin: ${csp}`
   );
 
   console.log("   ✓ Security headers enforce strict CSP directives and allow DuckDuckGo connect-src.");
